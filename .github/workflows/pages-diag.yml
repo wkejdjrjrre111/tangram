@@ -1,0 +1,38 @@
+name: Pages API diagnostic
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Probe Pages API
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          {
+            echo "== GET /pages"
+            curl -sS -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+              https://api.github.com/repos/$REPO/pages -w '\nHTTP:%{http_code}\n'
+            echo "== POST /pages {build_type:workflow}"
+            curl -sS -X POST -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+              https://api.github.com/repos/$REPO/pages -d '{"build_type":"workflow"}' -w '\nHTTP:%{http_code}\n'
+            echo "== GET /pages (after)"
+            curl -sS -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+              https://api.github.com/repos/$REPO/pages -w '\nHTTP:%{http_code}\n'
+          } > pages-api-log.txt
+          cat pages-api-log.txt
+      - name: Commit log
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add pages-api-log.txt
+          git commit -m "chore: pages api probe result" || echo nothing
+          git push
