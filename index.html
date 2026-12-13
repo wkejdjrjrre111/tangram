@@ -1,0 +1,348 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>七巧板</title>
+<style>
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html,body{height:100%}
+  body{
+    margin:0;background:#ffffff;color:#141414;
+    font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",system-ui,sans-serif;
+    display:flex;flex-direction:column;overflow:hidden;
+    -webkit-user-select:none;user-select:none;
+  }
+  .bar{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:22px 30px 6px}
+  .brand h1{margin:0;font-size:16px;font-weight:600;letter-spacing:.26em}
+  .brand p{margin:7px 0 0;font-size:12px;color:#a2a2a2;letter-spacing:.02em}
+  .actions{display:flex;align-items:center;gap:10px;flex:none}
+  .btn{
+    appearance:none;border:1px solid #e8e8e8;background:#fff;color:#333;
+    font:inherit;font-size:13px;line-height:1;padding:10px 20px;border-radius:999px;cursor:pointer;
+    transition:transform .18s ease,background .18s ease,border-color .18s ease,color .18s ease,box-shadow .18s ease;
+  }
+  .btn:hover{border-color:#d9d9d9;box-shadow:0 4px 14px rgba(17,17,17,.07)}
+  .btn:active{transform:scale(.97)}
+  .btn.primary{background:#141414;border-color:#141414;color:#fff}
+  .btn.primary:hover{background:#000;box-shadow:0 6px 18px rgba(17,17,17,.18)}
+  .btn:disabled{opacity:.38;cursor:default;box-shadow:none;transform:none}
+  .stage{flex:1;min-height:0;padding:0 12px 10px}
+  svg{display:block;width:100%;height:100%;touch-action:none}
+  #guide{pointer-events:none}
+  .piece{cursor:grab;transition:filter .18s ease}
+  .piece:hover{filter:drop-shadow(0 6px 10px rgba(15,23,42,.14))}
+  .piece.dragging{cursor:grabbing;filter:drop-shadow(0 14px 22px rgba(15,23,42,.2))}
+  .shape{stroke:rgba(255,255,255,.88);stroke-width:1.3;stroke-linejoin:round}
+  .num{pointer-events:none;fill:none;stroke:#3d332b;stroke-opacity:.5;stroke-width:1.5}
+  .numtext{pointer-events:none;fill:#3d332b;fill-opacity:.62;font-family:Georgia,"Times New Roman","Songti SC",serif;text-anchor:middle;dominant-baseline:central}
+  .outline{fill:none;stroke:#141414;stroke-opacity:.32;stroke-width:1.6;stroke-dasharray:6 6;opacity:0;transition:opacity .18s ease;pointer-events:none}
+  .piece.selected .outline{opacity:1}
+  .handle{fill:#fff;stroke:#141414;stroke-width:1.6;opacity:0;transition:opacity .18s ease;cursor:crosshair;pointer-events:none}
+  .handle-hit{fill:transparent;opacity:0;pointer-events:none}
+  .piece.selected .handle,.piece.selected .handle-hit{opacity:1;pointer-events:all}
+  @media (max-width:640px){
+    .bar{padding:14px 16px 2px}
+    .brand p{display:none}
+    .btn{padding:9px 15px;font-size:12px}
+    .stage{padding:0 6px 6px}
+  }
+</style>
+</head>
+<body>
+<header class="bar">
+  <div class="brand">
+    <h1>七巧板</h1>
+    <p>拖动移动 · 滚轮旋转 · 选中后拖小圆点微调（按住 Shift 吸附 15°）</p>
+  </div>
+  <div class="actions">
+    <button class="btn" id="flipBtn" disabled>翻转</button>
+    <button class="btn primary" id="resetBtn">还原</button>
+  </div>
+</header>
+
+<main class="stage">
+  <svg id="board" viewBox="0 0 1000 720" preserveAspectRatio="xMidYMid meet" aria-label="七巧板游戏区">
+    <rect id="guide" x="280" y="130" width="440" height="440" rx="2" fill="none" stroke="#ededed" stroke-width="1" stroke-dasharray="2 9" stroke-linecap="round"/>
+    <g id="pieces"></g>
+  </svg>
+</main>
+
+<script>
+(function () {
+  'use strict';
+
+  var NS = 'http://www.w3.org/2000/svg';
+  var svg = document.getElementById('board');
+  var layer = document.getElementById('pieces');
+  var flipBtn = document.getElementById('flipBtn');
+  var resetBtn = document.getElementById('resetBtn');
+
+  var UNIT = 110;          // 每单位像素（整块为 4×4）
+  var OX = 280, OY = 130;  // 基准正方形左上角
+
+  // 按参考图的七块：编号、颜色、顶点（边长 4 的正方形，y 向下）、编号圆圈半径
+  var DEFS = [
+    { n: '1', color: '#A6886E', v: [[0,0],[2,0],[0,2]],               r: 22 },
+    { n: '2', color: '#82ABB0', v: [[2,0],[3,1],[4,0]],               r: 17 },
+    { n: '3', color: '#CFCC51', v: [[1,1],[2,0],[3,1],[2,2]],         r: 21 },
+    { n: '4', color: '#E08C63', v: [[0,2],[1,1],[1,3],[0,4]],         r: 19 },
+    { n: '5', color: '#AC85AE', v: [[1,1],[2,2],[1,3]],               r: 17 },
+    { n: '6', color: '#9C4136', v: [[2,2],[4,4],[4,0]],               r: 26 },
+    { n: '7', color: '#5E6E4C', v: [[2,2],[4,4],[0,4]],               r: 26 }
+  ];
+
+  function centroid(v) {
+    var x = 0, y = 0;
+    for (var i = 0; i < v.length; i++) { x += v[i][0]; y += v[i][1]; }
+    return { x: x / v.length, y: y / v.length };
+  }
+  function pointStr(local, flip) {
+    var out = [];
+    for (var i = 0; i < local.length; i++) {
+      out.push((local[i][0] * flip).toFixed(2) + ',' + local[i][1].toFixed(2));
+    }
+    return out.join(' ');
+  }
+  function clamp(v, a, b) { return v < a ? a : (v > b ? b : v); }
+
+  var pieces = [];
+  var selected = null;
+  var drag = null;
+  var busy = false;
+  var raf = null;
+
+  // ---------- 构建 ----------
+  DEFS.forEach(function (def) {
+    var c = centroid(def.v);
+    var local = def.v.map(function (p) {
+      return [(p[0] - c.x) * UNIT, (p[1] - c.y) * UNIT];
+    });
+    var minY = Math.min.apply(null, local.map(function (p) { return p[1]; }));
+
+    var g = document.createElementNS(NS, 'g');
+    g.setAttribute('class', 'piece');
+
+    var shape = document.createElementNS(NS, 'polygon');
+    shape.setAttribute('class', 'shape');
+    shape.setAttribute('fill', def.color);
+    shape.setAttribute('points', pointStr(local, 1));
+
+    var outline = document.createElementNS(NS, 'polygon');
+    outline.setAttribute('class', 'outline');
+    outline.setAttribute('points', pointStr(local, 1));
+
+    var numCircle = document.createElementNS(NS, 'circle');
+    numCircle.setAttribute('class', 'num');
+    numCircle.setAttribute('cx', 0);
+    numCircle.setAttribute('cy', 0);
+    numCircle.setAttribute('r', def.r);
+
+    var numText = document.createElementNS(NS, 'text');
+    numText.setAttribute('class', 'numtext');
+    numText.setAttribute('x', 0);
+    numText.setAttribute('y', 1);
+    numText.setAttribute('font-size', (def.r * 1.42).toFixed(1));
+    numText.textContent = def.n;
+
+    var handle = document.createElementNS(NS, 'circle');
+    handle.setAttribute('class', 'handle');
+    handle.setAttribute('cx', 0);
+    handle.setAttribute('cy', minY - 30);
+    handle.setAttribute('r', 6.5);
+
+    var hit = document.createElementNS(NS, 'circle');
+    hit.setAttribute('class', 'handle-hit');
+    hit.setAttribute('cx', 0);
+    hit.setAttribute('cy', minY - 30);
+    hit.setAttribute('r', 17);
+
+    g.appendChild(shape);
+    g.appendChild(numCircle);
+    g.appendChild(numText);
+    g.appendChild(outline);
+    g.appendChild(hit);
+    g.appendChild(handle);
+    layer.appendChild(g);
+
+    var p = {
+      el: g,
+      shapeEl: shape,
+      outlineEl: outline,
+      local: local,
+      flip: 1,
+      angle: 0,
+      x: OX + c.x * UNIT,
+      y: OY + c.y * UNIT
+    };
+    p.homeX = p.x;
+    p.homeY = p.y;
+    pieces.push(p);
+    bindPointer(p);
+  });
+
+  function update(p) {
+    p.el.setAttribute('transform',
+      'translate(' + p.x.toFixed(2) + ' ' + p.y.toFixed(2) + ') rotate(' + p.angle.toFixed(2) + ')');
+  }
+  pieces.forEach(update);
+
+  // ---------- 指针交互 ----------
+  var pt = svg.createSVGPoint();
+  function toSvg(e) {
+    pt.x = e.clientX; pt.y = e.clientY;
+    return pt.matrixTransform(svg.getScreenCTM().inverse());
+  }
+  function angleOf(p, q) {
+    return Math.atan2(q.y - p.y, q.x - p.x) * 180 / Math.PI;
+  }
+
+  function bindPointer(p) {
+    var g = p.el;
+
+    g.addEventListener('pointerdown', function (e) {
+      if (busy) return;
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      e.preventDefault();
+      select(p);
+      layer.appendChild(g); // 置顶
+
+      var q = toSvg(e);
+      var target = e.target;
+      var onHandle = target.classList.contains('handle') || target.classList.contains('handle-hit');
+
+      if (onHandle) {
+        drag = { mode: 'rot', p: p, base: p.angle, a0: angleOf(p, q), id: e.pointerId };
+      } else {
+        drag = { mode: 'move', p: p, dx: p.x - q.x, dy: p.y - q.y, id: e.pointerId };
+      }
+      try { g.setPointerCapture(e.pointerId); } catch (err) {}
+      g.classList.add('dragging');
+    });
+
+    g.addEventListener('pointermove', function (e) {
+      if (!drag || drag.id !== e.pointerId) return;
+      var q = toSvg(e);
+      if (drag.mode === 'move') {
+        p.x = clamp(q.x + drag.dx, 22, 978);
+        p.y = clamp(q.y + drag.dy, 22, 698);
+      } else {
+        var a = drag.base + (angleOf(p, q) - drag.a0);
+        if (e.shiftKey) a = Math.round(a / 15) * 15;
+        p.angle = a;
+      }
+      update(p);
+    });
+
+    function end(e) {
+      if (!drag || drag.id !== e.pointerId) return;
+      drag = null;
+      g.classList.remove('dragging');
+      try { g.releasePointerCapture(e.pointerId); } catch (err) {}
+    }
+    g.addEventListener('pointerup', end);
+    g.addEventListener('pointercancel', end);
+
+    g.addEventListener('wheel', function (e) {
+      if (busy) return;
+      e.preventDefault();
+      select(p);
+      var step = e.shiftKey ? 1 : 6;
+      p.angle += (e.deltaY > 0 ? step : -step);
+      update(p);
+    }, { passive: false });
+  }
+
+  svg.addEventListener('pointerdown', function (e) {
+    if (e.target === svg || e.target.id === 'guide') select(null);
+  });
+
+  // ---------- 选中 ----------
+  function select(p) {
+    if (selected === p) return;
+    if (selected) selected.el.classList.remove('selected');
+    selected = p;
+    if (p) p.el.classList.add('selected');
+    flipBtn.disabled = !p;
+    flipBtn.textContent = p && p.flip < 0 ? '取消翻转' : '翻转';
+  }
+
+  flipBtn.addEventListener('click', function () {
+    if (!selected || busy) return;
+    selected.flip *= -1;
+    var s = pointStr(selected.local, selected.flip);
+    selected.shapeEl.setAttribute('points', s);
+    selected.outlineEl.setAttribute('points', s);
+    flipBtn.textContent = selected.flip < 0 ? '取消翻转' : '翻转';
+  });
+
+  // ---------- 键盘 ----------
+  window.addEventListener('keydown', function (e) {
+    if (!selected || busy) return;
+    var step = e.shiftKey ? 10 : 3;
+    var handled = true;
+    switch (e.key) {
+      case 'ArrowLeft':  selected.x = clamp(selected.x - step, 22, 978); break;
+      case 'ArrowRight': selected.x = clamp(selected.x + step, 22, 978); break;
+      case 'ArrowUp':    selected.y = clamp(selected.y - step, 22, 698); break;
+      case 'ArrowDown':  selected.y = clamp(selected.y + step, 22, 698); break;
+      case 'q': case 'Q': selected.angle -= 15; break;
+      case 'e': case 'E': selected.angle += 15; break;
+      case 'f': case 'F': flipBtn.click(); break;
+      default: handled = false;
+    }
+    if (handled) { e.preventDefault(); update(selected); }
+  });
+
+  // ---------- 还原 ----------
+  function reset() {
+    if (busy) return;
+    busy = true;
+    flipBtn.disabled = true;
+
+    var from = pieces.map(function (p) { return { x: p.x, y: p.y, a: p.angle }; });
+    var to = pieces.map(function (p) {
+      var d = -p.angle;                       // 归零，走最短路径
+      d = ((d + 180) % 360 + 360) % 360 - 180;
+      return { x: p.homeX, y: p.homeY, a: p.angle + d };
+    });
+
+    pieces.forEach(function (p) {
+      p.flip = 1;
+      var s = pointStr(p.local, 1);
+      p.shapeEl.setAttribute('points', s);
+      p.outlineEl.setAttribute('points', s);
+      p.el.classList.remove('selected');
+    });
+    selected = null;
+
+    var t0 = performance.now(), dur = 520;
+    cancelAnimationFrame(raf);
+
+    function tick(now) {
+      var k = Math.min(1, (now - t0) / dur);
+      var e = 1 - Math.pow(1 - k, 3);
+      pieces.forEach(function (p, i) {
+        p.x = from[i].x + (to[i].x - from[i].x) * e;
+        p.y = from[i].y + (to[i].y - from[i].y) * e;
+        p.angle = from[i].a + (to[i].a - from[i].a) * e;
+        update(p);
+      });
+      if (k < 1) {
+        raf = requestAnimationFrame(tick);
+      } else {
+        pieces.forEach(function (p) { p.angle = 0; update(p); });
+        pieces.forEach(function (p) { layer.appendChild(p.el); });
+        busy = false;
+        flipBtn.textContent = '翻转';
+        flipBtn.disabled = true;
+      }
+    }
+    raf = requestAnimationFrame(tick);
+  }
+
+  resetBtn.addEventListener('click', reset);
+})();
+</script>
+</body>
+</html>
