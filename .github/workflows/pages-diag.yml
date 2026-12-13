@@ -1,6 +1,7 @@
 name: Pages API diagnostic
 
 on:
+  push:
   workflow_dispatch:
 
 permissions:
